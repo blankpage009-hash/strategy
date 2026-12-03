@@ -1728,9 +1728,9 @@ body.m #mghintbtn{position:absolute;right:16px;bottom:7px;margin:0;width:20px;he
 .mgchip:hover{border-color:var(--areabar);color:var(--text);}
 .mgchip.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-ink);font-weight:700;}
 .mgchip.on .c{color:var(--accent-ink);}
-.mgchip.all{width:26px;padding:0;justify-content:center;background:var(--areabar);border-color:var(--areabar);color:var(--areabar-ink);}
+.mgchip.all{width:26px;padding:0;justify-content:center;}
 .mgchip.all.on{background:var(--areabar);border-color:var(--areabar);color:var(--areabar-ink);}
-.mgchip.all:hover{color:var(--areabar-ink);opacity:.85;}
+.mgchip.all.on:hover{color:var(--areabar-ink);opacity:.85;}
 #mgtools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 16px 9px;
   border-bottom:var(--rule-w) solid var(--rule);}
 #mgsearch{flex:1 1 180px;min-width:0;height:28px;padding:0 10px;border:1px solid var(--line);
@@ -7286,7 +7286,7 @@ const mgYearOptions = cur => {
    on[탭] 이 null 이면 칩이 전부 켜진 상태(거르지 않음)입니다. 종류가 빈 회의자료나 목록에 없는 폴더의 자료도
    그래야 사라지지 않습니다. known 은 이미 칩으로 본 키라서, 새 종류·새 폴더는 켜진 채로 들어옵니다.
    closed 는 접힌 묶음 키(y2026 · y2026m10 · f<폴더id>), sel 은 고른 자료 id 입니다 — 묶음을 접어도 선택은 남습니다. */
-const MG = { tab:"meet", on:{ meet:null, proj:null }, known:{ meet:new Set(), proj:new Set() },
+const MG = { tab:"meet", on:{ meet:new Set(), proj:new Set() }, known:{ meet:new Set(), proj:new Set() },
              q:"", nopdf:false, closed:new Set(), sel:new Set(), moving:new Set(), mv:{}, bulk:null };
 
 function mgCatList(){
@@ -7312,10 +7312,10 @@ const MG_ALL_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"
   + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12.5l4.5 4.5L15 8.5"/><path d="M10 15.5l1.5 1.5L22 6.5"/></svg>';
 function mgChips(){
   const tab = MG.tab, keys = mgKeys(tab), on = MG.on[tab], docs = mgTabDocs(tab);
-  const allOn = !!on && keys.length > 0 && keys.every(k => on.has(k));
+  const allOn = keys.length > 0 && keys.every(k => on.has(k));
   const lab = allOn ? "전체 해제" : "전체 선택";
   return `<button type="button" class="mgchip all${allOn ? " on" : ""}" data-all="1" title="${lab}" aria-label="${lab}">${MG_ALL_ICON}</button>`
-    + keys.map(k => `<button type="button" class="mgchip${on && on.has(k) ? " on" : ""}" data-k="${esc(k)}">${esc(mgKeyName(tab, k))} `
+    + keys.map(k => `<button type="button" class="mgchip${on.has(k) ? " on" : ""}" data-k="${esc(k)}">${esc(mgKeyName(tab, k))} `
       + `<span class="c">${docs.filter(d => mgKeyOf(d) === k).length}</span></button>`).join("");
 }
 
@@ -7327,7 +7327,7 @@ function mgRows(){
   const byTitle = (a,b) => String(a.title || "").localeCompare(String(b.title || ""), "ko", { numeric:true });
   const fi = new Map(projFolderList().map((f, i) => [f.id, i]));
   return mgTabDocs(MG.tab)
-    .filter(d => !on || !on.size || on.has(mgKeyOf(d)))   /* 아무 칩도 안 켜졌으면 거르지 않음 */
+    .filter(d => on.has(mgKeyOf(d)))   /* 켜진 칩의 종류만 보임 — 하나도 안 켜면 목록이 빕니다 */
     .filter(d => !MG.nopdf || !d.hasPdf)
     .filter(d => !q || (d.title || "").toLowerCase().includes(q)
                     || (d.cat   || "").toLowerCase().includes(q)
@@ -7510,7 +7510,7 @@ async function mgSaveDoc(d){
 }
 
 function openManage(){
-  MG.tab = "meet"; MG.on = { meet:null, proj:null }; MG.q = ""; MG.nopdf = false;
+  MG.tab = "meet"; MG.on = { meet:new Set(), proj:new Set() }; MG.q = ""; MG.nopdf = false;
   MG.closed.clear(); MG.sel.clear(); MG.moving.clear(); MG.mv = {}; MG.bulk = null;
   $("#mgsearch").value = "";
   mgRender();
@@ -7542,11 +7542,10 @@ $("#mgchips").addEventListener("click", e => {
   const c = e.target.closest(".mgchip"); if(!c) return;
   const tab = MG.tab, keys = mgKeys(tab), on = MG.on[tab];
   if(c.dataset.all){
-    MG.on[tab] = (on && keys.length && keys.every(k => on.has(k))) ? null : new Set(keys);
+    MG.on[tab] = (keys.length && keys.every(k => on.has(k))) ? new Set() : new Set(keys);
   }else{
-    const cur = on || new Set(), k = c.dataset.k;
-    if(cur.has(k)) cur.delete(k); else cur.add(k);
-    MG.on[tab] = cur.size ? cur : null;   /* 아무 칩도 없으면 "거르지 않음" */
+    const k = c.dataset.k;
+    if(on.has(k)) on.delete(k); else on.add(k);
   }
   mgRender();
 });
