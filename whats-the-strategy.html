@@ -7304,18 +7304,18 @@ const mgTabDocs = tab => DOCS.filter(d => isProj(d) === (tab === "proj"));
 /* 새로 생긴 종류·폴더는 일부만 켜 둔 상태에서도 켜진 채로 들어오게 합니다 */
 function mgSyncKeys(){
   ["meet", "proj"].forEach(tab => {
-    const on = MG.on[tab], known = MG.known[tab];
-    mgKeys(tab).forEach(k => { if(!known.has(k)){ known.add(k); if(on) on.add(k); } });
+    const known = MG.known[tab];
+    mgKeys(tab).forEach(k => { known.add(k); });
   });
 }
 const MG_ALL_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
   + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12.5l4.5 4.5L15 8.5"/><path d="M10 15.5l1.5 1.5L22 6.5"/></svg>';
 function mgChips(){
   const tab = MG.tab, keys = mgKeys(tab), on = MG.on[tab], docs = mgTabDocs(tab);
-  const allOn = !on || keys.every(k => on.has(k));
+  const allOn = !!on && keys.length > 0 && keys.every(k => on.has(k));
   const lab = allOn ? "전체 해제" : "전체 선택";
   return `<button type="button" class="mgchip all${allOn ? " on" : ""}" data-all="1" title="${lab}" aria-label="${lab}">${MG_ALL_ICON}</button>`
-    + keys.map(k => `<button type="button" class="mgchip${!on || on.has(k) ? " on" : ""}" data-k="${esc(k)}">${esc(mgKeyName(tab, k))} `
+    + keys.map(k => `<button type="button" class="mgchip${on && on.has(k) ? " on" : ""}" data-k="${esc(k)}">${esc(mgKeyName(tab, k))} `
       + `<span class="c">${docs.filter(d => mgKeyOf(d) === k).length}</span></button>`).join("");
 }
 
@@ -7327,7 +7327,7 @@ function mgRows(){
   const byTitle = (a,b) => String(a.title || "").localeCompare(String(b.title || ""), "ko", { numeric:true });
   const fi = new Map(projFolderList().map((f, i) => [f.id, i]));
   return mgTabDocs(MG.tab)
-    .filter(d => !on || on.has(mgKeyOf(d)))
+    .filter(d => !on || !on.size || on.has(mgKeyOf(d)))   /* 아무 칩도 안 켜졌으면 거르지 않음 */
     .filter(d => !MG.nopdf || !d.hasPdf)
     .filter(d => !q || (d.title || "").toLowerCase().includes(q)
                     || (d.cat   || "").toLowerCase().includes(q)
@@ -7542,11 +7542,11 @@ $("#mgchips").addEventListener("click", e => {
   const c = e.target.closest(".mgchip"); if(!c) return;
   const tab = MG.tab, keys = mgKeys(tab), on = MG.on[tab];
   if(c.dataset.all){
-    MG.on[tab] = (!on || keys.every(k => on.has(k))) ? new Set() : null;
+    MG.on[tab] = (on && keys.length && keys.every(k => on.has(k))) ? null : new Set(keys);
   }else{
-    const cur = on || new Set(keys), k = c.dataset.k;
+    const cur = on || new Set(), k = c.dataset.k;
     if(cur.has(k)) cur.delete(k); else cur.add(k);
-    MG.on[tab] = keys.every(x => cur.has(x)) ? null : cur;   /* 전부 켜지면 다시 "거르지 않음" */
+    MG.on[tab] = cur.size ? cur : null;   /* 아무 칩도 없으면 "거르지 않음" */
   }
   mgRender();
 });
