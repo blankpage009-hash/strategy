@@ -1034,6 +1034,8 @@ body.thumbs-off #thumbs{display:none;}
    오판해 pointercancel 을 보내면 획이 끊기기 때문. 손가락 밀기는 아래 스크립트가 직접 합니다 */
 /* 형광펜 전용 판 — 글자 '아래'에 곱하기(multiply)로 얹혀 글자가 가려지지 않습니다 */
 #drawlayer-hi{position:absolute;left:0;top:0;z-index:1;pointer-events:none;mix-blend-mode:multiply;}
+/* 펜으로 긋는 중 '아직 움직이는 획 끝'만 그리는 위 판 — 펜 판 바로 위, 펜 입력은 그대로 펜 판이 받습니다 */
+#drawlayer-live{position:absolute;left:0;top:0;z-index:3;pointer-events:none;}
 /* 검색 하이라이트 층(4단계) — 종이와 같은 크기로 겹쳐 글자 자리에 #ffc4b8 을 곱하기로 얹습니다.
    클릭·펜은 그대로 아래 판으로 지나갑니다 */
 #hl-layer{position:absolute;left:0;top:0;z-index:1;pointer-events:none;mix-blend-mode:multiply;overflow:hidden;}
@@ -8654,7 +8656,12 @@ $("#topmodel").addEventListener("change", e => {
     bar.hidden = !on;
     const tgl = $("#drawtoggle"); if(tgl) tgl.hidden = !on;
     if(!on){ if(DRAW.tool) setTool(null); return; }
-    if(String(lastPage) !== pageKey()){ lastPage = S.page; DRAW.past = []; DRAW.drawing = false; DRAW.cur = null; }
+    if(String(lastPage) !== pageKey()){
+      lastPage = S.page; DRAW.past = []; DRAW.drawing = false; DRAW.cur = null;
+      /* 긋던 중 쪽이 넘어가면 위 판에 남은 획 끝도 지웁니다 */
+      const lv = $("#drawlayer-live");
+      if(lv && lv.width && lv.style.visibility !== "hidden") lv.getContext("2d").clearRect(0, 0, 1e6, 1e6);
+    }
     const { w, h } = cssSize();
     /* 크게 확대해도 기기가 그림판을 만들 수 있는 한도 안에서 — 넘으면 아이패드에선 판이 통째로 비어 버립니다
        (그림판 셋: 펜·형광펜·긋는 중 사본) */
@@ -8664,6 +8671,8 @@ $("#topmodel").addEventListener("change", e => {
     layer.style.height = h + "px";
     layerHi.style.width  = w + "px";
     layerHi.style.height = h + "px";
+    const lv = $("#drawlayer-live");             /* 획 끝을 그리는 위 판 — 크기만 맞춰 둡니다(다음 획 때 판 크기를 맞춤) */
+    if(lv){ lv.style.width = w + "px"; lv.style.height = h + "px"; }
     const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
     if(layer.width !== bw || layer.height !== bh){ layer.width = bw; layer.height = bh; }
     if(layerHi.width !== bw || layerHi.height !== bh){ layerHi.width = bw; layerHi.height = bh; }
@@ -8679,7 +8688,11 @@ $("#topmodel").addEventListener("change", e => {
     hctx.clearRect(0, 0, w, h);
     const list = DRAW.pages[pageKey()] || [];
     for(const s of list) paintStroke(s, w, h);
-    if(DRAW.drawing && DRAW.cur) paintStroke(DRAW.cur, w, h);
+    if(DRAW.drawing && DRAW.cur){
+      /* 펜 획은 펜 판을 다시 그렸으니 처음 자리부터 다시 나눠 칠합니다 */
+      if(inkOK(DRAW.cur)){ inkWipe(); ink = null; liveSoon(); }
+      else paintStroke(DRAW.cur, w, h);
+    }
     const ub = $("#dw-undo");
     if(ub) ub.disabled = !(DRAW.tool && DRAW.past.length);
   }
@@ -8735,7 +8748,16 @@ $("#topmodel").addEventListener("change", e => {
      저장된 점은 그대로라 예전 획도, 확대해 다시 그릴 때도 같은 방법으로 깔끔하게 그려집니다. */
   const outlineCache = new WeakMap();
   function penOutline(ctx, pts, w, h, lw, sc){
+    const c = penSamples(pts, w, h, lw, sc).c;
+    penShape(ctx, c, 0, c.length, sc);
+  }
+  /* 획이 지나는 자리들(①②)을 구합니다. stable 은 앞에서부터 몇 개의 자리가 '굳었는지' —
+     펜슬 점이 뒤에 더 붙어도 다시 바뀌지 않는 개수입니다. 긋는 동안엔 굳은 앞부분을 판에 한 번만
+     칠해 두고, 아직 움직이는 끝부분만 매번 새로 그립니다(획이 길어져도 펜 끝을 늦게 따라오지 않도록).
+     (점을 다시 찍는 일·이웃과 섞는 일은 앞에서부터 차례로 정해지므로, 끝의 몇 점만 빼면 늘 같은 결과입니다) */
+  function penSamples(pts, w, h, lw, sc){
     let a = pts.map(p => [ p[0] * w, p[1] * h, lw * (p.length > 2 ? prW(p[2]) : 1) / 2 ]);
+    let stB = 1;                                  /* 첫 점은 늘 그대로 */
     /* ① 잔떨림 펴기 — 먼저 획을 따라 고른 간격(펜 굵기만큼, 종이 폭의 0.12% 이상)으로 점을 다시 찍어
        빨리 쓴 곳·천천히 쓴 곳이 똑같이 펴지게 한 뒤, 이웃 점과 세 번 섞습니다. 양 끝 점은 그대로.
        간격이 종이 크기에 비례하므로 확대·축소해도 획 모양이 바뀌지 않습니다 */
@@ -8752,6 +8774,7 @@ $("#topmodel").addEventListener("change", e => {
         }
         acc += seg;
       }
+      stB = Math.max(1, b.length - 1);            /* 마지막으로 찍은 점은 끝점(z)으로 바뀔 수 있어 뺍니다 */
       const z = a[a.length - 1], y = b[b.length - 1];
       if(b.length < 2 || Math.hypot(z[0] - y[0], z[1] - y[1]) > sp * 0.25) b.push(z); else b[b.length - 1] = z;
       a = b;
@@ -8764,9 +8787,11 @@ $("#topmodel").addEventListener("change", e => {
       }
       b.push(a[a.length - 1]);
       a = b;
+      stB = Math.max(1, stB - 1);                 /* 한 번 섞을 때마다 굳은 점이 끝에서 하나씩 줄어듭니다 */
     }
     /* ② 곡선 위의 자리들 — 화면 1.5px(실제 픽셀 기준)마다 하나씩. 확대할수록 촘촘해집니다 */
     const c = [a[0]], mid = (u, v) => [ (u[0] + v[0]) / 2, (u[1] + v[1]) / 2, (u[2] + v[2]) / 2 ];
+    let stable = 1;
     for(let i = 1; i < a.length; i++){
       const end = i === a.length - 1;
       const s0 = c[c.length - 1], q = a[i], e = end ? a[i] : mid(a[i], a[i+1]);
@@ -8776,15 +8801,24 @@ $("#topmodel").addEventListener("change", e => {
         c.push([0, 1, 2].map(j => end ? s0[j] * t1 + e[j] * t
                                       : t1*t1*s0[j] + 2*t1*t*q[j] + t*t*e[j]));
       }
+      if(!end && i + 1 < stB) stable = c.length;  /* 이 토막이 쓰는 두 점이 모두 굳었으면 토막도 굳은 것 */
     }
-    /* ③ 원과 띠 — 모두 같은 감김 방향(시계)이라 nonzero 로 채우면 합집합이 됩니다 */
+    return { c, stable };
+  }
+  /* ③ 원과 띠 — c[from] ~ c[to-1] 의 원과, 그 앞 자리와 잇는 띠를 path 에 더합니다.
+     모두 같은 감김 방향(시계)이라 nonzero 로 채우면 합집합이 됩니다. 칠한 범위(종이 좌표)를 돌려줍니다 */
+  function penShape(ctx, c, from, to, sc){
     const minR = 0.25 / sc;
-    for(const p of c){
-      const r = Math.max(minR, p[2]);
+    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+    for(let i = Math.max(0, from - 1); i < to; i++){
+      const p = c[i], r = Math.max(minR, p[2]);
+      if(p[0] - r < bx0) bx0 = p[0] - r;  if(p[0] + r > bx1) bx1 = p[0] + r;
+      if(p[1] - r < by0) by0 = p[1] - r;  if(p[1] + r > by1) by1 = p[1] + r;
+      if(i < from) continue;                      /* 앞 자리의 원은 이미 칠해져 있음 — 범위에만 넣습니다 */
       ctx.moveTo(p[0] + r, p[1]);
       ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
     }
-    for(let i = 1; i < c.length; i++){
+    for(let i = Math.max(1, from); i < to; i++){
       const [x1, y1, ra] = c[i-1], [x2, y2, rb] = c[i];
       const r1 = Math.max(minR, ra), r2 = Math.max(minR, rb);
       const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy);
@@ -8803,11 +8837,12 @@ $("#topmodel").addEventListener("change", e => {
       for(let j = 1; j < 4; j++) ctx.lineTo(q[j][0], q[j][1]);
       ctx.closePath();
     }
+    return [bx0, by0, bx1, by1];
   }
 
   /* ---- 좌표 변환 ---- */
-  function norm(e){
-    const r = layer.getBoundingClientRect();
+  function norm(e, r){
+    r = r || layer.getBoundingClientRect();
     /* 소수 다섯째 자리까지만 — 종이 폭 2000px 에서 0.02px 라 눈에 안 보이고, 펜슬 점이 많아져도 저장·동기화 크기가 덜 붇습니다 */
     const q = v => Math.round(v * 1e5) / 1e5;
     return [ q((e.clientX - r.left) / r.width), q((e.clientY - r.top) / r.height) ];
@@ -8826,10 +8861,10 @@ $("#topmodel").addEventListener("change", e => {
   const prPoint = p => DRAW.prs == null ? p : [ p[0], p[1], Math.round(DRAW.prs * 100) / 100 ];
   /* 묶여 온 점을 획에 더합니다 — 화면 0.75px 보다 가까운 점은 건너뜁니다(필압은 그래도 반영) */
   function addPoints(evs){
-    const { w, h } = cssSize(), pts = DRAW.cur.p, n0 = pts.length;
+    const { w, h } = cssSize(), pts = DRAW.cur.p, n0 = pts.length, rc = layer.getBoundingClientRect();
     for(const ev of evs){
       prFeed(ev);
-      const p = norm(ev), last = pts[pts.length - 1];
+      const p = norm(ev, rc), last = pts[pts.length - 1];
       if(Math.hypot((p[0] - last[0]) * w, (p[1] - last[1]) * h) < 0.75) continue;
       pts.push(prPoint(p));
     }
@@ -8840,20 +8875,83 @@ $("#topmodel").addEventListener("change", e => {
      획을 시작할 때 이미 그려진 판을 한 장 떠 두고(liveBase), 화면이 바뀔 때마다
      그 사본을 붙인 뒤 지금 획만 얹습니다. 쪽에 획이 많아도 펜 끝을 늦게 따라오지 않고,
      형광펜처럼 반투명한 획도 겹친 자리가 진해지지 않습니다. */
+  /* 이 판은 펜 판 바로 위에도 겹쳐 둡니다 — 펜 획일 땐 '아직 움직이는 획 끝'만 그리는 위 판으로,
+     형광펜 획일 땐 안 보이게 숨긴 채 사본 판으로 씁니다. (판을 하나 더 만들지 않아 아이패드 메모리 한도 안) */
   const liveBase = document.createElement("canvas");
-  let liveRaf = 0;
+  liveBase.id = "drawlayer-live";
+  liveBase.setAttribute("aria-hidden", "true");
+  layer.after(liveBase);
+  const lctx = liveBase.getContext("2d");
+  let liveRaf = 0, liveCopy = false;            /* liveCopy: 지금 판에 형광펜용 사본이 들어 있음 */
   const liveCanvas = () => DRAW.cur && DRAW.cur.t === "hi" ? layerHi : layer;
   function liveStart(){
     /* 사본 판은 그리기를 끌 때까지 두고 다시 씁니다 — 빠르게 쓸 때 획마다 큰 캔버스를 새로 만들지 않도록 */
-    const src = liveCanvas(), bctx = liveBase.getContext("2d");
+    const src = liveCanvas();
+    liveBase.style.visibility = "hidden";
     if(liveBase.width !== src.width || liveBase.height !== src.height){ liveBase.width = src.width; liveBase.height = src.height; }
-    else bctx.clearRect(0, 0, liveBase.width, liveBase.height);
-    bctx.drawImage(src, 0, 0);
+    else lctx.clearRect(0, 0, liveBase.width, liveBase.height);
+    lctx.drawImage(src, 0, 0);
+    liveCopy = true;
   }
   function liveSoon(){ if(!liveRaf) liveRaf = requestAnimationFrame(liveDraw); }
+
+  /* ---- 펜 획: 굳은 앞부분은 펜 판에 한 번만, 움직이는 끝부분만 위 판에 ----
+     예전엔 화면이 바뀔 때마다 판 전체를 사본으로 덮고 획 전체의 테두리를 처음부터 다시 만들어,
+     획이 길어질수록 한 장 그리는 데 오래 걸려 잉크가 펜 끝을 끌려오듯 늦게 따라왔습니다.
+     이제는 펜슬 점이 들어오면 그 자리에서 바로(다음 화면을 기다리지 않고) 새로 굳은 토막만 펜 판에 칠하고,
+     위 판에서는 지난번 끝부분이 있던 작은 네모만 지운 뒤 새 끝부분을 그립니다 — 일의 양이 획 길이와 무관합니다.
+     잉크는 불투명한 색이라 토막을 나눠 칠해도 겹친 자리가 진해지지 않고, 다 그린 모양도 예전과 같습니다. */
+  let ink = null;                                /* { key, k: 펜 판에 칠한 자리 수, box: 위 판에 그린 범위 } */
+  const inkOK = s => s && s.t === "pen" && /^#[0-9a-f]{6}$/i.test(s.c);
+  function inkFit(){
+    if(liveCopy){ liveCopy = false; lctx.setTransform(1, 0, 0, 1, 0, 0); lctx.clearRect(0, 0, liveBase.width, liveBase.height); }
+    if(liveBase.width !== layer.width || liveBase.height !== layer.height){ liveBase.width = layer.width; liveBase.height = layer.height; if(ink) ink.box = null; }
+    liveBase.style.width = layer.style.width;
+    liveBase.style.height = layer.style.height;
+    liveBase.style.visibility = "";
+  }
+  function inkWipe(){                            /* 위 판에 남은 획 끝을 지웁니다 */
+    if(!ink || !ink.box) return;
+    const b = ink.box, pad = 2;
+    lctx.clearRect(b[0] - pad, b[1] - pad, b[2] - b[0] + pad * 2, b[3] - b[1] + pad * 2);
+    ink.box = null;
+  }
+  function inkDraw(final){
+    const s = DRAW.cur, { w, h } = cssSize();
+    inkFit();
+    const sc = layer.width / w, key = w + "|" + h + "|" + sc;
+    lctx.setTransform(liveBase.width / w, 0, 0, liveBase.height / h, 0, 0);
+    if(!ink || ink.key !== key){ inkWipe(); ink = { key, k:0, box:null }; }
+    const lw = Math.max(0.4, (s.w || 0.003) * w);
+    const { c, stable } = penSamples(s.p, w, h, lw, sc);
+    /* 굳은 자리는 48개(화면 약 70px)씩 모아 칠합니다 — 너무 잘게 나눠 칠하면 이음매마다 가장자리의
+       흐린 픽셀이 겹쳐 획이 조금 굵어 보입니다. 끝부분이 그만큼 길어져도 그리는 양은 늘 작습니다 */
+    const upto = final ? c.length : (stable - ink.k >= 48 ? stable : ink.k);
+    if(upto > ink.k){
+      const p = new Path2D();
+      penShape(p, c, ink.k, upto, sc);
+      octx.setTransform(layer.width / w, 0, 0, layer.height / h, 0, 0);
+      octx.fillStyle = s.c;
+      octx.fill(p, "nonzero");
+      ink.k = upto;
+    }
+    inkWipe();
+    if(final) return;
+    /* 끝부분 — 기기가 내다본 다음 펜 위치(getPredictedEvents)가 있으면 거기까지 미리 그려 펜 끝과의 틈을 줄입니다.
+       내다본 점은 화면에만 그리고 저장하지 않습니다 */
+    const tc = DRAW.pred && DRAW.pred.length ? penSamples(s.p.concat(DRAW.pred), w, h, lw, sc).c : c;
+    if(tc.length > ink.k){
+      const p = new Path2D();
+      ink.box = penShape(p, tc, ink.k, tc.length, sc);
+      lctx.fillStyle = s.c;
+      lctx.fill(p, "nonzero");
+    }
+  }
+
   function liveDraw(){
     liveRaf = 0;
     if(!DRAW.drawing || !DRAW.cur) return;
+    if(inkOK(DRAW.cur)){ inkDraw(false); return; }
     const src = liveCanvas(), ctx = src === layerHi ? hctx : octx;
     if(liveBase.width !== src.width || liveBase.height !== src.height){ repaint(); return; }   /* 긋는 중 판 크기가 바뀜 */
     const { w, h } = cssSize();
@@ -8868,7 +8966,7 @@ $("#topmodel").addEventListener("change", e => {
     if(liveRaf){ cancelAnimationFrame(liveRaf); liveRaf = 0; }
   }
   /* 그리기를 끌 때 — 아이패드 Safari 는 캔버스 메모리가 빠듯해 사본 판을 돌려줍니다 */
-  const liveFree = () => { liveEnd(); liveBase.width = liveBase.height = 0; };
+  const liveFree = () => { liveEnd(); ink = null; liveCopy = false; liveBase.width = liveBase.height = 0; };
 
   /* ---- 그리기 ---- */
   function snapshot(){
@@ -8924,7 +9022,7 @@ $("#topmodel").addEventListener("change", e => {
     if(fingerIgnored(e)) return;              /* 손가락(손바닥) — 그리기·포인터 개수에서 뺍니다 */
     DRAW.ptrs++;
     if(DRAW.ptrs > 1){                       /* 두 번째 손가락 — 확대 동작에 양보 */
-      if(DRAW.drawing){ DRAW.drawing = false; liveEnd(); DRAW.cur = null; DRAW.past.pop(); repaint(); }
+      if(DRAW.drawing){ DRAW.drawing = false; liveEnd(); inkWipe(); ink = null; DRAW.pred = null; DRAW.cur = null; DRAW.past.pop(); repaint(); }
       return;
     }
     e.preventDefault();
@@ -8953,9 +9051,26 @@ $("#topmodel").addEventListener("change", e => {
     };
     if(DRAW.tool === "hi") DRAW.cur.a = DRAW.hi.alpha;
     DRAW.drawing = true;
+    DRAW.pred = null;
+    /* 펜 — 판을 통째로 떠 두지 않고 바로 첫 점을 찍습니다(펜이 닿자마자 잉크가 보이도록) */
+    if(inkOK(DRAW.cur)){
+      inkWipe(); ink = null;
+      if(liveBase.width){ lctx.setTransform(1, 0, 0, 1, 0, 0); lctx.clearRect(0, 0, liveBase.width, liveBase.height); }   /* 혹시 남은 획 끝이 있으면 */
+      inkDraw(false);
+      return;
+    }
     liveStart();
     liveDraw();
   });
+
+  /* 기기가 내다본 다음 펜 위치 — 지원하는 브라우저에서만, 앞의 두 점까지만(너무 멀리 내다보면 획 끝이 튑니다) */
+  function predict(e){
+    if(!e.getPredictedEvents || !inkOK(DRAW.cur)) return null;
+    const pe = e.getPredictedEvents();
+    if(!pe || !pe.length) return null;
+    const rc = layer.getBoundingClientRect();
+    return pe.slice(0, 2).map(ev => prPoint(norm(ev, rc)));
+  }
 
   layer.addEventListener("pointermove", e => {
     if(!DRAW.drawing || DRAW.ptrs > 1) return;
@@ -8966,7 +9081,12 @@ $("#topmodel").addEventListener("change", e => {
        그 사이에 묶여 온 점(getCoalescedEvents)을 모두 받아야 빠르게 쓴 곡선이 깎이지 않습니다 */
     let evs = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
     if(!evs || !evs.length) evs = [e];
-    if(addPoints(evs)) liveSoon();
+    const moved = addPoints(evs), hadPred = !!DRAW.pred;
+    DRAW.pred = predict(e);
+    if(!moved && !hadPred && !DRAW.pred) return;
+    /* 펜은 그 자리에서 바로 그립니다 — 새로 굳은 토막과 끝부분만 그려 가벼우므로 다음 화면을 기다릴 까닭이 없습니다 */
+    if(inkOK(DRAW.cur)){ liveEnd(); inkDraw(false); }
+    else liveSoon();
   });
 
   /* 빠르게 쓰다 펜을 떼면 마지막 움직임이 pointerup 에만 실려 옵니다. 이걸 버리면 획 끝이
@@ -8988,7 +9108,14 @@ $("#topmodel").addEventListener("change", e => {
        빠르게 이어 쓸 때 다음 획 시작이 늦지 않습니다 */
     const fin = DRAW.tool !== "eraser" && DRAW.cur && DRAW.cur.p.length;
     liveEnd();
-    if(fin) liveDraw();
+    DRAW.pred = null;
+    if(fin){
+      /* 펜 — 남은 끝부분까지 펜 판에 칠하고 위 판을 비웁니다 */
+      if(inkOK(DRAW.cur)) inkDraw(true);
+      else liveDraw();
+    }
+    else inkWipe();
+    ink = null;
     DRAW.drawing = false;
     if(DRAW.tool !== "eraser" && DRAW.cur){
       if(fin) curList().push(DRAW.cur);
