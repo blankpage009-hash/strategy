@@ -8616,7 +8616,7 @@ $("#topmodel").addEventListener("change", e => {
 
   const DRAW = {
     tool:null,                       /* 'pen' | 'hi' | 'eraser' | null */
-    pen:{ size:PEN.def, color:PEN_COLORS[1].c },
+    pen:{ size:PEN.def, color:PEN_COLORS[1].c, sm:1 },   /* sm: 손떨림 보정 단계(0 끔 · 1 약 · 2 보통 · 3 강) */
     hi :{ size:HL.def,  color:HI_COLORS[0].c, alpha:0.4 },
     eraser:{ mode:"stroke", size:16 },   /* 지우개는 늘 '획 전체' 로 열립니다 */
     docId:null,
@@ -8628,14 +8628,15 @@ $("#topmodel").addEventListener("change", e => {
   (function restoreCfg(){
     const c = KV.drawcfg || {};
     if(c.pen){ if(c.pen.size >= PEN.min && c.pen.size <= PEN.max) DRAW.pen.size = c.pen.size;
-               if(c.pen.color) DRAW.pen.color = c.pen.color; }
+               if(c.pen.color) DRAW.pen.color = c.pen.color;
+               if([0, 1, 2, 3].includes(c.pen.sm)) DRAW.pen.sm = c.pen.sm; }
     if(c.hi){ if(c.hi.size >= HL.min && c.hi.size <= HL.max) DRAW.hi.size = c.hi.size;
               if(c.hi.color) DRAW.hi.color = c.hi.color;
               if(c.hi.alpha > 0 && c.hi.alpha <= 1) DRAW.hi.alpha = c.hi.alpha; }
   })();
   function saveCfg(){
     KV.drawcfg = {
-      pen:{ size:DRAW.pen.size, color:DRAW.pen.color },
+      pen:{ size:DRAW.pen.size, color:DRAW.pen.color, sm:DRAW.pen.sm },
       hi :{ size:DRAW.hi.size,  color:DRAW.hi.color, alpha:DRAW.hi.alpha }
     };
     saveKV("drawcfg");
@@ -8715,7 +8716,7 @@ $("#topmodel").addEventListener("change", e => {
       let c = outlineCache.get(s);
       if(!c || c.k !== key){
         c = { k:key, p:new Path2D() };
-        penOutline(c.p, pts, w, h, ctx.lineWidth, sc);
+        penOutline(c.p, pts, w, h, ctx.lineWidth, sc, s.sm);
         if(s !== DRAW.cur) outlineCache.set(s, c);   /* 긋는 중인 획은 매번 바뀌므로 기억하지 않음 */
       }
       ctx.fillStyle = s.c;
@@ -8747,21 +8748,33 @@ $("#topmodel").addEventListener("change", e => {
      겹친 곳도 한 번만 칠해져 테두리가 매끈하고, 굵기는 점 사이에서 계단 없이 이어집니다.
      저장된 점은 그대로라 예전 획도, 확대해 다시 그릴 때도 같은 방법으로 깔끔하게 그려집니다. */
   const outlineCache = new WeakMap();
-  function penOutline(ctx, pts, w, h, lw, sc){
-    const c = penSamples(pts, w, h, lw, sc).c;
+  function penOutline(ctx, pts, w, h, lw, sc, sm){
+    const c = penSamples(pts, w, h, lw, sc, sm).c;
     penShape(ctx, c, 0, c.length, sc);
   }
+  /* ---- 손떨림 보정 단계 ----
+     획마다 그릴 때의 단계(sm)를 함께 저장해, 나중에 단계를 바꿔도 이미 쓴 글씨 모양은 그대로입니다.
+     sp: 점을 다시 찍는 간격(종이 폭 대비) · n: 이웃 점과 섞는 횟수. 간격이 넓고 많이 섞을수록 획이 둥글게 펴집니다.
+     sm 이 없는 예전 획은 예전 방식(펜 굵기 간격, 세 번)으로 그려 모양이 바뀌지 않습니다. */
+  const SMOOTH = [
+    { k:"끔",   sp:0.0010, n:0 },     /* 펜슬 위치 그대로 — 모서리가 가장 또렷 */
+    { k:"약",   sp:0.0010, n:2 },     /* 기본 — 잔떨림만 살짝 */
+    { k:"보통", sp:0.0015, n:3 },
+    { k:"강",   sp:0.0020, n:4 }      /* 둥글고 매끈하게 */
+  ];
   /* 획이 지나는 자리들(①②)을 구합니다. stable 은 앞에서부터 몇 개의 자리가 '굳었는지' —
      펜슬 점이 뒤에 더 붙어도 다시 바뀌지 않는 개수입니다. 긋는 동안엔 굳은 앞부분을 판에 한 번만
      칠해 두고, 아직 움직이는 끝부분만 매번 새로 그립니다(획이 길어져도 펜 끝을 늦게 따라오지 않도록).
      (점을 다시 찍는 일·이웃과 섞는 일은 앞에서부터 차례로 정해지므로, 끝의 몇 점만 빼면 늘 같은 결과입니다) */
-  function penSamples(pts, w, h, lw, sc){
+  function penSamples(pts, w, h, lw, sc, sm){
     let a = pts.map(p => [ p[0] * w, p[1] * h, lw * (p.length > 2 ? prW(p[2]) : 1) / 2 ]);
     let stB = 1;                                  /* 첫 점은 늘 그대로 */
-    /* ① 잔떨림 펴기 — 먼저 획을 따라 고른 간격(펜 굵기만큼, 종이 폭의 0.12% 이상)으로 점을 다시 찍어
-       빨리 쓴 곳·천천히 쓴 곳이 똑같이 펴지게 한 뒤, 이웃 점과 세 번 섞습니다. 양 끝 점은 그대로.
+    /* ① 잔떨림 펴기 — 먼저 획을 따라 고른 간격으로 점을 다시 찍어 빨리 쓴 곳·천천히 쓴 곳이 똑같이
+       펴지게 한 뒤, 이웃 점과 몇 번 섞습니다(손떨림 보정 단계). 양 끝 점은 그대로.
        간격이 종이 크기에 비례하므로 확대·축소해도 획 모양이 바뀌지 않습니다 */
-    const sp = Math.max(lw, 0.0012 * w), lerp = (u, v, t) => [0, 1, 2].map(j => u[j] + (v[j] - u[j]) * t);
+    const lv = sm == null ? null : SMOOTH[Math.max(0, Math.min(SMOOTH.length - 1, sm | 0))];
+    const sp = lv ? lv.sp * w : Math.max(lw, 0.0012 * w), passes = lv ? lv.n : 3;
+    const lerp = (u, v, t) => [0, 1, 2].map(j => u[j] + (v[j] - u[j]) * t);
     if(a.length > 2){
       const b = [a[0]];
       let acc = 0;
@@ -8779,7 +8792,7 @@ $("#topmodel").addEventListener("change", e => {
       if(b.length < 2 || Math.hypot(z[0] - y[0], z[1] - y[1]) > sp * 0.25) b.push(z); else b[b.length - 1] = z;
       a = b;
     }
-    for(let pass = 0; pass < 3 && a.length > 2; pass++){
+    for(let pass = 0; pass < passes && a.length > 2; pass++){
       const b = [a[0]];
       for(let i = 1; i < a.length - 1; i++){
         const u = a[i-1], v = a[i], z = a[i+1];
@@ -8923,7 +8936,7 @@ $("#topmodel").addEventListener("change", e => {
     lctx.setTransform(liveBase.width / w, 0, 0, liveBase.height / h, 0, 0);
     if(!ink || ink.key !== key){ inkWipe(); ink = { key, k:0, box:null }; }
     const lw = Math.max(0.4, (s.w || 0.003) * w);
-    const { c, stable } = penSamples(s.p, w, h, lw, sc);
+    const { c, stable } = penSamples(s.p, w, h, lw, sc, s.sm);
     /* 굳은 자리는 48개(화면 약 70px)씩 모아 칠합니다 — 너무 잘게 나눠 칠하면 이음매마다 가장자리의
        흐린 픽셀이 겹쳐 획이 조금 굵어 보입니다. 끝부분이 그만큼 길어져도 그리는 양은 늘 작습니다 */
     const upto = final ? c.length : (stable - ink.k >= 48 ? stable : ink.k);
@@ -8937,9 +8950,9 @@ $("#topmodel").addEventListener("change", e => {
     }
     inkWipe();
     if(final) return;
-    /* 끝부분 — 기기가 내다본 다음 펜 위치(getPredictedEvents)가 있으면 거기까지 미리 그려 펜 끝과의 틈을 줄입니다.
+    /* 끝부분 — 내다본 다음 펜 위치(predict)가 있으면 거기까지 미리 그려 펜 끝과의 틈을 줄입니다.
        내다본 점은 화면에만 그리고 저장하지 않습니다 */
-    const tc = DRAW.pred && DRAW.pred.length ? penSamples(s.p.concat(DRAW.pred), w, h, lw, sc).c : c;
+    const tc = DRAW.pred && DRAW.pred.length ? penSamples(s.p.concat(DRAW.pred), w, h, lw, sc, s.sm).c : c;
     if(tc.length > ink.k){
       const p = new Path2D();
       ink.box = penShape(p, tc, ink.k, tc.length, sc);
@@ -9050,8 +9063,10 @@ $("#topmodel").addEventListener("change", e => {
       p: [ prPoint(norm(e)) ]
     };
     if(DRAW.tool === "hi") DRAW.cur.a = DRAW.hi.alpha;
+    else DRAW.cur.sm = DRAW.pen.sm;               /* 손떨림 보정 단계 — 획과 함께 저장해 나중에 바꿔도 이 획 모양은 그대로 */
     DRAW.drawing = true;
     DRAW.pred = null;
+    trail = [{ x:e.clientX, y:e.clientY, t:e.timeStamp }]; lastMoveT = 0; clearTimeout(predTimer);
     /* 펜 — 판을 통째로 떠 두지 않고 바로 첫 점을 찍습니다(펜이 닿자마자 잉크가 보이도록) */
     if(inkOK(DRAW.cur)){
       inkWipe(); ink = null;
@@ -9063,13 +9078,55 @@ $("#topmodel").addEventListener("change", e => {
     liveDraw();
   });
 
-  /* 기기가 내다본 다음 펜 위치 — 지원하는 브라우저에서만, 앞의 두 점까지만(너무 멀리 내다보면 획 끝이 튑니다) */
+  /* ---- 펜 끝 내다보기 ----
+     펜슬이 움직인 뒤 화면에 잉크가 보이기까지는 몇 화면(수십 ms)이 걸려, 그만큼 잉크가 펜 끝 뒤에서 따라옵니다.
+     굿노트 같은 앱은 기기가 내다본 다음 펜 위치까지 미리 그려 이 틈을 메웁니다. 브라우저가 내다본 위치를
+     주면(getPredictedEvents) 그것을, 아이패드 Safari 처럼 주지 않으면 최근 펜 속도로 한 화면 반 앞을 직접 내다봅니다.
+     • 느려지는 중이면 덜, 멈추면 내다보지 않고, 한 번에 20px 까지만 — 획 끝이 튀어 나가지 않도록
+     • 내다본 끝은 위 판에만 그리고 저장하지 않습니다. 다음 점이 오면 진짜 위치로 바로 바뀌고,
+       펜이 멈춘 채 점이 더 오지 않으면 잠시 뒤 지웁니다 */
+  let trail = [], moveDt = 0, lastMoveT = 0, predTimer = 0;
+  function trailFeed(evs){
+    for(const ev of evs) trail.push({ x:ev.clientX, y:ev.clientY, t:ev.timeStamp });
+    const t1 = trail[trail.length - 1].t;
+    let cut = 0; while(cut < trail.length - 4 && t1 - trail[cut].t > 80) cut++;
+    if(cut) trail = trail.slice(cut);
+  }
+  function selfPredict(rc){
+    const n = trail.length; if(n < 3) return null;
+    const L = trail[n - 1];
+    let i = n - 2; while(i > 0 && L.t - trail[i].t < 8) i--;          /* 8ms 이상 앞의 점과 견줘 속도를 잽니다 */
+    const P = trail[i], dt = L.t - P.t;
+    if(!(dt >= 4 && dt <= 60)) return null;
+    const vx = (L.x - P.x) / dt, vy = (L.y - P.y) / dt, v = Math.hypot(vx, vy);
+    if(v < 0.05) return null;                                          /* 초속 50px 미만 — 거의 멈춤 */
+    let damp = 1, j = i - 1;
+    while(j > 0 && P.t - trail[j].t < 8) j--;
+    if(j >= 0){                                                        /* 그 앞 구간보다 느려졌으면 그만큼 덜 내다봄 */
+      const Q = trail[j], d2 = P.t - Q.t;
+      if(d2 >= 4){ const v0 = Math.hypot(P.x - Q.x, P.y - Q.y) / d2; if(v0 > v) damp = (v / v0) * (v / v0); }
+    }
+    const H = Math.min(20, Math.max(10, (moveDt || 12) * 1.5)) * damp;
+    let dx = vx * H, dy = vy * H;
+    const d = Math.hypot(dx, dy);
+    if(d < 0.5) return null;
+    if(d > 20){ dx *= 20 / d; dy *= 20 / d; }
+    const at = f => prPoint(norm({ clientX:L.x + dx * f, clientY:L.y + dy * f }, rc));
+    return [ at(0.5), at(1) ];
+  }
   function predict(e){
-    if(!e.getPredictedEvents || !inkOK(DRAW.cur)) return null;
-    const pe = e.getPredictedEvents();
-    if(!pe || !pe.length) return null;
+    if(!inkOK(DRAW.cur)) return null;
     const rc = layer.getBoundingClientRect();
-    return pe.slice(0, 2).map(ev => prPoint(norm(ev, rc)));
+    const pe = e.getPredictedEvents ? e.getPredictedEvents() : null;
+    if(pe && pe.length) return pe.slice(0, 2).map(ev => prPoint(norm(ev, rc)));
+    return selfPredict(rc);
+  }
+  function predClearSoon(){
+    clearTimeout(predTimer);
+    if(!DRAW.pred) return;
+    predTimer = setTimeout(() => {
+      if(DRAW.drawing && DRAW.pred && inkOK(DRAW.cur)){ DRAW.pred = null; inkDraw(false); }
+    }, Math.max(30, (moveDt || 12) * 3));
   }
 
   layer.addEventListener("pointermove", e => {
@@ -9082,10 +9139,13 @@ $("#topmodel").addEventListener("change", e => {
     let evs = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
     if(!evs || !evs.length) evs = [e];
     const moved = addPoints(evs), hadPred = !!DRAW.pred;
+    if(lastMoveT){ const gap = e.timeStamp - lastMoveT; if(gap > 2 && gap < 50) moveDt = moveDt ? moveDt * 0.8 + gap * 0.2 : gap; }
+    lastMoveT = e.timeStamp;
+    trailFeed(evs);
     DRAW.pred = predict(e);
     if(!moved && !hadPred && !DRAW.pred) return;
     /* 펜은 그 자리에서 바로 그립니다 — 새로 굳은 토막과 끝부분만 그려 가벼우므로 다음 화면을 기다릴 까닭이 없습니다 */
-    if(inkOK(DRAW.cur)){ liveEnd(); inkDraw(false); }
+    if(inkOK(DRAW.cur)){ liveEnd(); inkDraw(false); predClearSoon(); }
     else liveSoon();
   });
 
@@ -9108,7 +9168,7 @@ $("#topmodel").addEventListener("change", e => {
        빠르게 이어 쓸 때 다음 획 시작이 늦지 않습니다 */
     const fin = DRAW.tool !== "eraser" && DRAW.cur && DRAW.cur.p.length;
     liveEnd();
-    DRAW.pred = null;
+    DRAW.pred = null; clearTimeout(predTimer);
     if(fin){
       /* 펜 — 남은 끝부분까지 펜 판에 칠하고 위 판을 비웁니다 */
       if(inkOK(DRAW.cur)) inkDraw(true);
@@ -9269,6 +9329,12 @@ $("#topmodel").addEventListener("change", e => {
           style="height:${g.size}px;background:${g.color};opacity:${DRAW.hi.alpha};mix-blend-mode:multiply"></span>
           <button class="dwdone" id="dw-done">선택</button></div>`;
       }else{
+        /* 손떨림 보정 — 펜슬 위치를 얼마나 펴서 그릴지. 낮을수록 쓴 그대로(모서리 또렷), 높을수록 둥글고 매끈 */
+        body +=
+          `<p class="dwk mt">손떨림 보정</p>
+           <div class="dwseg" id="dw-sm">` +
+           SMOOTH.map((o, i) => `<button data-sm="${i}" class="${i === g.sm ? "on" : ""}">${o.k}</button>`).join("") +
+           `</div>`;
         foot = `<div class="dwprev"><svg width="132" height="18" viewBox="0 0 132 18" fill="none">
           <path id="dw-prev" d="M2 13c12-14 25 10 37-2s25 8 37-4 25 6 54 2"
             stroke="${g.color}" stroke-width="${g.size}" stroke-linecap="round"/></svg>
@@ -9332,10 +9398,17 @@ $("#topmodel").addEventListener("change", e => {
     const done = $("#dw-done");
     if(done) done.onclick = () => closePop();
 
+    /* --- 펜 손떨림 보정 --- */
+    pop.querySelectorAll("#dw-sm button").forEach(b => b.onclick = () => {
+      DRAW.pen.sm = +b.dataset.sm;
+      pop.querySelectorAll("#dw-sm button").forEach(x => x.classList.toggle("on", x === b));
+      saveCfg();
+    });
+
     /* --- 지우개 방식·크기 --- */
-    pop.querySelectorAll(".dwseg button").forEach(b => b.onclick = () => {
+    pop.querySelectorAll(".dwseg button[data-mode]").forEach(b => b.onclick = () => {
       DRAW.eraser.mode = b.dataset.mode;
-      pop.querySelectorAll(".dwseg button").forEach(x => x.classList.toggle("on", x === b));
+      pop.querySelectorAll(".dwseg button[data-mode]").forEach(x => x.classList.toggle("on", x === b));
       $("#dw-cur").textContent = DRAW.eraser.mode === "area" ? "영역" : "획 전체";
     });
     pop.querySelectorAll(".dwsize").forEach(b => b.onclick = () => {
